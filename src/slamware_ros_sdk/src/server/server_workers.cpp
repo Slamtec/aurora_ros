@@ -1,12 +1,178 @@
 #include "server_workers.h"
 #include "slamware_ros_sdk_server.h"
 #include <cassert>
+#include <cmath>
 #include <limits>
 #include <random>
+#include <tf2/LinearMath/Transform.h>
+#include <tf2/LinearMath/Matrix3x3.h>
 #include <opencv2/opencv.hpp>
 #include <cv_bridge/cv_bridge.h>
 using namespace rp::standalone::aurora;
 namespace slamware_ros_sdk {
+
+    namespace
+    {
+        bool toTfTransform(const slamtec_aurora_sdk_pose_se3_t &pose, tf2::Transform &transform)
+        {
+            const double normSquared =
+                pose.quaternion.x * pose.quaternion.x + pose.quaternion.y * pose.quaternion.y +
+                pose.quaternion.z * pose.quaternion.z + pose.quaternion.w * pose.quaternion.w;
+            if (!std::isfinite(pose.translation.x) || !std::isfinite(pose.translation.y) ||
+                !std::isfinite(pose.translation.z) || !std::isfinite(normSquared) || normSquared < 1e-12)
+                return false;
+
+            tf2::Quaternion rotation(pose.quaternion.x, pose.quaternion.y,
+                pose.quaternion.z, pose.quaternion.w);
+            rotation.normalize();
+            transform.setOrigin(tf2::Vector3(pose.translation.x, pose.translation.y, pose.translation.z));
+            transform.setRotation(rotation);
+            return true;
+        }
+
+        bool stereoCalibrationToTfTransform(
+            const slamtec_aurora_sdk_ext_camera_transform_t &calibration, tf2::Transform &leftToRight)
+        {
+            const float *matrix = calibration.t_c2_c1;
+            for (std::size_t i = 0; i < 16; ++i)
+                if (!std::isfinite(matrix[i]))
+                    return false;
+
+            // T_c2_c1 maps left-camera coordinates to right-camera coordinates.
+            // TF needs the right camera's pose in the left-camera frame.
+            const tf2::Matrix3x3 rotation(
+                matrix[0], matrix[1], matrix[2],
+                matrix[4], matrix[5], matrix[6],
+                matrix[8], matrix[9], matrix[10]);
+            const tf2::Transform rightFromLeft(rotation,
+                tf2::Vector3(matrix[3], matrix[7], matrix[11]));
+            leftToRight = rightFromLeft.inverse();
+            const double normSquared = leftToRight.getRotation().length2();
+            return std::isfinite(normSquared) && normSquared > 1e-12;
+        }
+
+        static const char *forcePoseStatusToStr_(slamtec_aurora_sdk_pose_recovery_status_t status)
+        {
+            switch (status)
+            {
+            case SLAMTEC_AURORA_SDK_POSE_RECOVERY_STATUS_NONE:
+                return "ForcePoseNone";
+            case SLAMTEC_AURORA_SDK_POSE_RECOVERY_STATUS_IN_PROGRESS:
+                return "ForcePoseInProgress";
+            case SLAMTEC_AURORA_SDK_POSE_RECOVERY_STATUS_SUCCEED:
+                return "ForcePoseSucceed";
+            case SLAMTEC_AURORA_SDK_POSE_RECOVERY_STATUS_FAILED:
+                return "ForcePoseFailed";
+            default:
+                return "ForcePoseUnknown";
+            }
+        }
+
+        static const char *freezeLocalizationStatusToStr_(slamtec_aurora_sdk_mapping_flag_t flags)
+        {
+            if (flags & SLAMTEC_AURORA_SDK_MAPPING_FLAG_LOCALIZATION_FREEZING) return "FreezeLocalizationFreezing";
+            if (flags & SLAMTEC_AURORA_SDK_MAPPING_FLAG_LOCALIZATION_RESUMING) return "FreezeLocalizationResuming";
+            if (flags & SLAMTEC_AURORA_SDK_MAPPING_FLAG_LOCALIZATION_FROZEN) return "FreezeLocalizationFrozen";
+            return "FreezeLocalizationRunning";
+        }
+    } // namespace
+
+    //////////////////////////////////////////////////////////////////////////
+    ServerSensorTransformWorker::ServerSensorTransformWorker(
+        SlamwareRosSdkServer *pRosSdkServer, const std::string &wkName,
+        const std::chrono::milliseconds &triggerInterval)
+        : super_t(pRosSdkServer, wkName, triggerInterval)
+    {
+        staticTfBroadcaster_ = std::make_unique<tf2_ros::StaticTransformBroadcaster>(*rosNodeHandle());
+    }
+
+    bool ServerSensorTransformWorker::reinitWorkLoop()
+    {
+        if (!super_t::reinitWorkLoop())
+            return false;
+        published_ = false;
+        return true;
+    }
+
+    void ServerSensorTransformWorker::doPerform()
+    {
+        if (published_)
+            return;
+
+        auto aurora = rosSdkServer()->safeGetAuroraSdk();
+        if (!aurora)
+            return;
+        auto node = rosNodeHandle();
+
+        slamtec_aurora_sdk_transform_calibration_t transformCalibration = {};
+        if (!aurora->dataProvider.getTransformCalibration(transformCalibration))
+        {
+            RCLCPP_WARN_ONCE(node->get_logger(),
+                "Aurora transform calibration is not ready; sensor TF will be retried.");
+            return;
+        }
+
+        const auto &params = serverParams();
+        const auto stamp = node->now();
+        std::vector<geometry_msgs::msg::TransformStamped> transforms;
+        auto appendTransform = [&transforms, &stamp](
+            const tf2::Transform &transform, const std::string &parent, const std::string &child)
+        {
+            geometry_msgs::msg::TransformStamped stamped;
+            stamped.header.stamp = stamp;
+            stamped.header.frame_id = parent;
+            stamped.child_frame_id = child;
+            stamped.transform.translation.x = transform.getOrigin().x();
+            stamped.transform.translation.y = transform.getOrigin().y();
+            stamped.transform.translation.z = transform.getOrigin().z();
+            stamped.transform.rotation.x = transform.getRotation().x();
+            stamped.transform.rotation.y = transform.getRotation().y();
+            stamped.transform.rotation.z = transform.getRotation().z();
+            stamped.transform.rotation.w = transform.getRotation().w();
+            transforms.push_back(stamped);
+        };
+
+        tf2::Transform baseToLeftCamera;
+        if (!toTfTransform(transformCalibration.t_base_cam, baseToLeftCamera))
+        {
+            RCLCPP_WARN_ONCE(node->get_logger(), "Invalid Aurora base-to-camera calibration.");
+            return;
+        }
+        appendTransform(baseToLeftCamera, params.getParameter<std::string>("robot_frame"),
+            params.getParameter<std::string>("camera_left"));
+
+        tf2::Transform leftCameraToImu;
+        if (!toTfTransform(transformCalibration.t_camera_imu, leftCameraToImu))
+        {
+            RCLCPP_WARN_ONCE(node->get_logger(), "Invalid Aurora camera-to-IMU calibration.");
+            return;
+        }
+        appendTransform(leftCameraToImu, params.getParameter<std::string>("camera_left"),
+            params.getParameter<std::string>("imu_frame"));
+
+        slamtec_aurora_sdk_camera_calibration_t cameraCalibration = {};
+        if (!aurora->dataProvider.getCameraCalibration(cameraCalibration))
+        {
+            RCLCPP_WARN_ONCE(node->get_logger(),
+                "Aurora camera calibration is not ready; sensor TF will be retried.");
+            return;
+        }
+        if (cameraCalibration.camera_type == SLAMTEC_AURORA_SDK_CAMERA_TYPE_STEREO)
+        {
+            tf2::Transform leftToRightCamera;
+            if (!stereoCalibrationToTfTransform(cameraCalibration.ext_camera_transform[0], leftToRightCamera))
+            {
+                RCLCPP_WARN_ONCE(node->get_logger(), "Invalid Aurora stereo-camera calibration.");
+                return;
+            }
+            appendTransform(leftToRightCamera, params.getParameter<std::string>("camera_left"),
+                params.getParameter<std::string>("camera_right"));
+        }
+
+        staticTfBroadcaster_->sendTransform(transforms);
+        published_ = true;
+        RCLCPP_INFO(node->get_logger(), "Published Aurora sensor calibration to /tf_static.");
+    }
 
     //////////////////////////////////////////////////////////////////////////
      ServerOdometryWorker::ServerOdometryWorker(SlamwareRosSdkServer* pRosSdkServer
@@ -133,6 +299,7 @@ namespace slamware_ros_sdk {
             }
             else
             {
+                // Polling may be faster than the SDK pose frame rate.
                 return;
             }
         }
@@ -206,21 +373,18 @@ namespace slamware_ros_sdk {
             if(dt.seconds() > 15) {
                 wkDat->syncMapRequested.store(true);
                 hasSyncedWholeMap_ = true;
-                RCLCPP_INFO(rclcpp::get_logger("server workers"), "sync the map after preview map generated.");
             }
         }
 
         if (wkDat->syncMapRequested.load())
         {
-            RCLCPP_INFO(rclcpp::get_logger("server workers"), "try to sync whold explore map.");
             if (syncWholeMap_(srvParams, auroraSDK, wkDat))
             {
                 wkDat->syncMapRequested.store(false);
-                RCLCPP_INFO(rclcpp::get_logger("server workers"), "whold explore map synchronized.");
             }
             else
             {
-                RCLCPP_WARN(rclcpp::get_logger("server workers"), "failed to sync whole explore map.");
+                RCLCPP_WARN(rclcpp::get_logger("server workers"), "Failed to sync explore map.");
             }
             return;
         }
@@ -330,12 +494,9 @@ namespace slamware_ros_sdk {
             , knownArea.x(), knownArea.y(), knownArea.width(), knownArea.height()
             , knownCellIdxRect.x(), knownCellIdxRect.y(), knownCellIdxRect.width(), knownCellIdxRect.height()
             );
-        //Maintain consistency between ROS1 and ROS2 code to eliminate unnecessary errors
-        // if (ServerMapHolder::sfIsCellIdxRectEmpty(knownCellIdxRect) || 
-        //     knownCellIdxRect.width() < MIN_VALID_MAP_DIMENSION || knownCellIdxRect.height() < MIN_VALID_MAP_DIMENSION)
         if (ServerMapHolder::sfIsCellIdxRectEmpty(knownCellIdxRect))
         {
-            RCLCPP_ERROR(rclcpp::get_logger("server workers"), "sync map, knownCellIdxRect is empty or too small.");
+            RCLCPP_ERROR(rclcpp::get_logger("server workers"), "sync map, knownCellIdxRect is empty.");
             return false;
         }
 
@@ -713,6 +874,8 @@ namespace slamware_ros_sdk {
         auto nhRos = rosNodeHandle();
         pubSystemStatus_ = nhRos->create_publisher<slamware_ros_sdk::msg::SystemStatus>(srvParams.getParameter<std::string>("system_status_topic_name"), 1);
         pubRelocalizaitonStatus_ = nhRos->create_publisher<slamware_ros_sdk::msg::RelocalizationStatus>(srvParams.getParameter<std::string>("relocalization_status_topic_name"), 1);
+        pubForcePoseStatus_ = nhRos->create_publisher<slamware_ros_sdk::msg::ForcePoseStatus>(srvParams.getParameter<std::string>("force_pose_status_topic_name"), 1);
+        pubFreezeLocalizationStatus_ = nhRos->create_publisher<slamware_ros_sdk::msg::FreezeLocalizationStatus>(srvParams.getParameter<std::string>("freeze_localization_status_topic_name"), 1);
     }
 
     ServerSystemStatusWorker::~ServerSystemStatusWorker()
@@ -852,6 +1015,26 @@ namespace slamware_ros_sdk {
             pubSystemStatus_->publish(resp);
         }
 
+        slamtec_aurora_sdk_tracking_status_desc_t tracking_status{};
+        slamware_ros_sdk::msg::ForcePoseStatus force_resp;
+        if (aurora->controller.getTrackingStatus(tracking_status, 100))
+        {
+            force_resp.timestamp_ns = rclcpp::Clock().now().nanoseconds();
+            force_resp.status = forcePoseStatusToStr_(tracking_status.pose_recovery_status);
+            pubForcePoseStatus_->publish(force_resp);
+        }
+
+        slamtec_aurora_sdk_mapping_flag_t mapping_flags = 0;
+        slamware_ros_sdk::msg::FreezeLocalizationStatus freeze_resp;
+        if (aurora->dataProvider.getMappingFlags(mapping_flags))
+        {
+            freeze_resp.timestamp_ns = rclcpp::Clock().now().nanoseconds();
+            freeze_resp.status = freezeLocalizationStatusToStr_(mapping_flags);
+            freeze_resp.is_frozen = (mapping_flags & (SLAMTEC_AURORA_SDK_MAPPING_FLAG_LOCALIZATION_FREEZING |
+                                                     SLAMTEC_AURORA_SDK_MAPPING_FLAG_LOCALIZATION_FROZEN)) != 0;
+            pubFreezeLocalizationStatus_->publish(freeze_resp);
+        }
+
         slamtec_aurora_sdk_relocalization_status_t reloc_status;
         slamware_ros_sdk::msg::RelocalizationStatus reloc_resp;
         if(aurora->dataProvider.peekRelocalizationStatus(reloc_status))
@@ -925,14 +1108,53 @@ namespace slamware_ros_sdk {
 
     bool ServerStereoImageWorker::reinitWorkLoop()
     {
-        // Reinitialize the work loop if necessary
+        lastTimestamp_ = 0;
+        lastPreviewTimestamp_ = 0;
         return true;
+    }
+
+    void ServerStereoImageWorker::publishCameraPreview_()
+    {
+        const auto &srvParams = serverParams();
+        // RawImageListener owns these topics when raw streaming is enabled.
+        if (srvParams.getParameter<bool>("raw_image_on")) return;
+
+        auto auroraSDK = rosSdkServer()->safeGetAuroraSdk();
+        if (!auroraSDK) return;
+
+        RemoteStereoImagePair preview;
+        // Timestamp 0 selects the latest camera frame without requiring tracking.
+        if (!auroraSDK->dataProvider.peekCameraPreviewImage(preview) ||
+            preview.desc.timestamp_ns <= lastPreviewTimestamp_) return;
+
+        cv::Mat left, right;
+        preview.leftImage.toMat(left);
+        preview.rightImage.toMat(right);
+        if (left.empty() || right.empty()) return;
+        if ((left.channels() != 1 && left.channels() != 3) ||
+            (right.channels() != 1 && right.channels() != 3)) return;
+
+        cv::cvtColor(left, left, left.channels() == 3 ? cv::COLOR_BGR2RGB : cv::COLOR_GRAY2RGB);
+        cv::cvtColor(right, right, right.channels() == 3 ? cv::COLOR_BGR2RGB : cv::COLOR_GRAY2RGB);
+
+        // Preserve the existing ROS clock convention, with one stamp for the pair.
+        std_msgs::msg::Header header;
+        header.stamp = rclcpp::Clock().now();
+        header.frame_id = srvParams.getParameter<std::string>("camera_left");
+        auto leftMessage = cv_bridge::CvImage(header, sensor_msgs::image_encodings::RGB8, left).toImageMsg();
+        header.frame_id = srvParams.getParameter<std::string>("camera_right");
+        auto rightMessage = cv_bridge::CvImage(header, sensor_msgs::image_encodings::RGB8, right).toImageMsg();
+        pubLeftImage_->publish(*leftMessage);
+        pubRightImage_->publish(*rightMessage);
+        lastPreviewTimestamp_ = preview.desc.timestamp_ns;
     }
 
     void ServerStereoImageWorker::doPerform()
     {
-        // Fill leftImage and rightImage with actual data from Aurora SDK
+        publishCameraPreview_();
+
         auto auroraSDK = rosSdkServer()->safeGetAuroraSdk();
+        if (!auroraSDK) return;
         RemoteTrackingFrameInfo trackingFrame;
         //filter outdate frame
         if (auroraSDK->dataProvider.peekTrackingData(trackingFrame))
@@ -943,13 +1165,12 @@ namespace slamware_ros_sdk {
             }
             else
             {
+                // Polling may be faster than the SDK tracking frame rate.
                 return;
             }
         }
-       else
-       {
+        else
             return;
-       }
 
         cv::Mat left, right;
         trackingFrame.leftImage.toMat(left);
@@ -968,19 +1189,6 @@ namespace slamware_ros_sdk {
         else
             return;
         const auto& srvParams = serverParams();
-        // Get left and right images from the Aurora SDK
-        if(!srvParams.getParameter<bool>("raw_image_on"))
-        {
-            std_msgs::msg::Header header_left;
-            cv_bridge::CvImage img_bridge_left;
-            header_left.frame_id = srvParams.getParameter<std::string>("camera_left");
-            header_left.stamp = rclcpp::Clock().now();
-            img_bridge_left = cv_bridge::CvImage(header_left, sensor_msgs::image_encodings::RGB8, left);
-            sensor_msgs::msg::Image::SharedPtr leftImage = img_bridge_left.toImageMsg();
-            pubLeftImage_->publish(*leftImage);
-        }
-       
-
         if(right.channels()==3)
             cv::cvtColor(right, right, cv::COLOR_BGR2RGB);
         else if(right.channels()==1)
@@ -988,19 +1196,6 @@ namespace slamware_ros_sdk {
         else
             return;
            
-        if(!srvParams.getParameter<bool>("raw_image_on"))
-        {
-            std_msgs::msg::Header header_right;
-            cv_bridge::CvImage img_bridge_right;
-            header_right.frame_id = srvParams.getParameter<std::string>("camera_right");
-            header_right.stamp = rclcpp::Clock().now();
-            img_bridge_right = cv_bridge::CvImage(header_right, sensor_msgs::image_encodings::RGB8, right);
-            sensor_msgs::msg::Image::SharedPtr rightImage = img_bridge_right.toImageMsg();
-            // sensor_msgs::msg::Image::SharedPtr rightImage = img_bridge_left.toImageMsg();
-            pubRightImage_->publish(*rightImage);
-        }
-
-
         // Get left and right keypoints from the Aurora SDK
         for (size_t i = 0; i < trackingFrame.getKeypointsLeftCount(); i++)
         {

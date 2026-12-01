@@ -36,8 +36,9 @@ namespace slamware_ros_sdk {
 
         // initialize service clients
         {
-            scSyncGetStcm_ = this->create_client<slamware_ros_sdk::srv::SyncGetStcm>(genTopicFullName_("sync_get_stcm"));
-            scSyncSetStcm_ = this->create_client<slamware_ros_sdk::srv::SyncSetStcm>(genTopicFullName_("sync_set_stcm"));
+            scMapWithHint_ = this->create_client<slamware_ros_sdk::srv::MapWithHint>(genTopicFullName_("map_with_hint"));
+            scForcePose_ = this->create_client<slamware_ros_sdk::srv::ForcePoseRequest>(genTopicFullName_("force_pose"));
+            scFreezeLocalization_ = this->create_client<slamware_ros_sdk::srv::FreezeLocalizationRequest>(genTopicFullName_("freeze_localization"));
         }
     }
 
@@ -46,70 +47,25 @@ namespace slamware_ros_sdk {
         //
     }
 
-    bool SlamwareRosSdkClient::syncGetStcm(std::string& errMsg , const std::string& filePath)
+    bool SlamwareRosSdkClient::requestMapWithHint(const geometry_msgs::msg::Pose& pose, std::string& errMsg)
     {
         errMsg.clear();
-        {
-            auto request = std::make_shared<slamware_ros_sdk::srv::SyncGetStcm::Request>();
-            request->mapfile = filePath;
 
-            while (!scSyncGetStcm_->wait_for_service(std::chrono::seconds(1)))
-            {
-                if (!rclcpp::ok())
-                {
-                    RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Interrupted while waiting for the service. Exiting.");
-                    errMsg = "Interrupted while waiting for the service. Exiting.";
-                    return false;
-                }
-                RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "Service not available, waiting again...");
-            }
+        auto request = std::make_shared<slamware_ros_sdk::srv::MapWithHint::Request>();
+        request->pose = pose;
 
-            auto result = scSyncGetStcm_->async_send_request(request);
-
-            if (rclcpp::spin_until_future_complete(this->get_node_base_interface(), result) ==
-                rclcpp::FutureReturnCode::SUCCESS)
-            {
-                auto response = result.get();
-                if (response->success)
-                {
-                    RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "Map downloaded successfully");
-                    return true;
-                }
-                else
-                {
-                    RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Failed to get map info: %s", response->message.c_str());
-                    errMsg = "Failed to get map info: " + response->message;
-                    return false;
-                }
-            }
-            else
-            {
-                RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Failed to call service sync_get_stcm");
-                errMsg = "Failed to call service sync_get_stcm";
-                return false;
-            }
-        }
-        return true;
-    }
-
-    bool SlamwareRosSdkClient::syncSetStcm(const std::string &mapfile, 
-        std::string& errMsg)
-    {
-        errMsg.clear();
-        auto request = std::make_shared<slamware_ros_sdk::srv::SyncSetStcm::Request>();
-        request->mapfile = mapfile;
-        RCLCPP_INFO(this->get_logger(), "Uploading map %s", mapfile.c_str());
-        while (!scSyncSetStcm_->wait_for_service(std::chrono::seconds(1)))
+        while (!scMapWithHint_->wait_for_service(std::chrono::seconds(1)))
         {
             if (!rclcpp::ok())
             {
-                RCLCPP_ERROR(this->get_logger(), "Interrupted while waiting for the service. Exiting.");
+                RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Interrupted while waiting for the map_with_hint service. Exiting.");
+                errMsg = "Interrupted while waiting for the map_with_hint service. Exiting.";
                 return false;
             }
-            RCLCPP_INFO(this->get_logger(), "Service not available, waiting again...");
+            RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "map_with_hint service not available, waiting again...");
         }
 
-        auto result = scSyncSetStcm_->async_send_request(request);
+        auto result = scMapWithHint_->async_send_request(request);
 
         if (rclcpp::spin_until_future_complete(this->get_node_base_interface(), result) ==
             rclcpp::FutureReturnCode::SUCCESS)
@@ -117,21 +73,95 @@ namespace slamware_ros_sdk {
             auto response = result.get();
             if (response->success)
             {
-                RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "Map upload completed successfully");
+                RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "Map with hint request accepted");
                 return true;
             }
-            else
-            {
-                RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Failed to upload map: %s", response->message.c_str());
-                errMsg = "Failed to upload map " + response->message;
-                return false;
-            }
-        }
-        else
-        {
-            RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Failed to call service sync_set_stcm");
-            errMsg = "Failed to call service sync_set_stcm";
+            errMsg = "Map with hint request rejected: " + response->message;
+            RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "%s", errMsg.c_str());
             return false;
         }
+
+        errMsg = "Failed to call service map_with_hint";
+        RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "%s", errMsg.c_str());
+        return false;
     }
+
+    bool SlamwareRosSdkClient::requestForcePose(const geometry_msgs::msg::Pose& pose, std::string& errMsg)
+    {
+        errMsg.clear();
+
+        auto request = std::make_shared<slamware_ros_sdk::srv::ForcePoseRequest::Request>();
+        request->pose = pose;
+
+        while (!scForcePose_->wait_for_service(std::chrono::seconds(1)))
+        {
+            if (!rclcpp::ok())
+            {
+                RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Interrupted while waiting for the force_pose service. Exiting.");
+                errMsg = "Interrupted while waiting for the force_pose service. Exiting.";
+                return false;
+            }
+            RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "force_pose service not available, waiting again...");
+        }
+
+        auto result = scForcePose_->async_send_request(request);
+
+        if (rclcpp::spin_until_future_complete(this->get_node_base_interface(), result) ==
+            rclcpp::FutureReturnCode::SUCCESS)
+        {
+            auto response = result.get();
+            if (response->success)
+            {
+                RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "Force pose request accepted");
+                return true;
+            }
+            errMsg = "Force pose request rejected";
+            RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "%s", errMsg.c_str());
+            return false;
+        }
+
+        errMsg = "Failed to call service force_pose";
+        RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "%s", errMsg.c_str());
+        return false;
+    }
+
+    bool SlamwareRosSdkClient::requestFreezeLocalization(bool freeze, std::string& errMsg)
+    {
+        errMsg.clear();
+
+        auto request = std::make_shared<slamware_ros_sdk::srv::FreezeLocalizationRequest::Request>();
+        request->freeze = freeze;
+
+        while (!scFreezeLocalization_->wait_for_service(std::chrono::seconds(1)))
+        {
+            if (!rclcpp::ok())
+            {
+                RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Interrupted while waiting for the freeze_localization service. Exiting.");
+                errMsg = "Interrupted while waiting for the freeze_localization service. Exiting.";
+                return false;
+            }
+            RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "freeze_localization service not available, waiting again...");
+        }
+
+        auto result = scFreezeLocalization_->async_send_request(request);
+
+        if (rclcpp::spin_until_future_complete(this->get_node_base_interface(), result) ==
+            rclcpp::FutureReturnCode::SUCCESS)
+        {
+            auto response = result.get();
+            if (response->success)
+            {
+                RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "Freeze localization request accepted");
+                return true;
+            }
+            errMsg = "Freeze localization request rejected";
+            RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "%s", errMsg.c_str());
+            return false;
+        }
+
+        errMsg = "Failed to call service freeze_localization";
+        RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "%s", errMsg.c_str());
+        return false;
+    }
+
 }
