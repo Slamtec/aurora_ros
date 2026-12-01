@@ -17,8 +17,7 @@
  * @ingroup SDK_Cxx_Wrapper Aurora Remote SDK C++ Interface
  */
 
-// NOTE: This file is included inside the rp::standalone::aurora namespace in slamtec_remote_public.hxx
-// So we don't redeclare the namespace here
+namespace rp { namespace standalone { namespace aurora { 
 
 /**
  * @brief Time domain types for synchronization (C++ enum)
@@ -399,5 +398,8 @@ public:
 private:
     slamtec_aurora_sdk_timesync_handle_t handle_;
 };
+
+}}} // namespace rp::standalone::aurora
+
 
 // End of file - namespace closed in slamtec_remote_public.hxx

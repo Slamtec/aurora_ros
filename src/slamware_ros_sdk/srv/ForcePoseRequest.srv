@@ -1,0 +1,4 @@
+# Pose in the map/world frame.
+geometry_msgs/Pose pose
+---
+bool success

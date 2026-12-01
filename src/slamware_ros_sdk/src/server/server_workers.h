@@ -15,15 +15,38 @@
 #include <aurora_pubsdk_inc.h>
 #include <slamware_ros_sdk/SystemStatus.h>
 #include <slamware_ros_sdk/RelocalizationStatus.h>
+#include <slamware_ros_sdk/ForcePoseStatus.h>
+#include <slamware_ros_sdk/FreezeLocalizationStatus.h>
 #include <aurora_pubsdk_inc.h>
 #include <optional>
 #include <chrono>
 #include <opencv2/opencv.hpp>
+#include <tf2_ros/static_transform_broadcaster.h>
 
 using namespace rp::standalone::aurora;
 
 namespace slamware_ros_sdk
 {
+
+    //////////////////////////////////////////////////////////////////////////
+
+    class ServerSensorTransformWorker : public ServerWorkerBase
+    {
+    public:
+        typedef ServerWorkerBase super_t;
+
+        ServerSensorTransformWorker(SlamwareRosSdkServer *pRosSdkServer, const std::string &wkName, const std::chrono::milliseconds &triggerInterval);
+        virtual ~ServerSensorTransformWorker();
+
+        virtual bool reinitWorkLoop();
+
+    protected:
+        virtual void doPerform();
+
+    private:
+        tf2_ros::StaticTransformBroadcaster staticTfBroadcaster_;
+        bool published_;
+    };
 
     //////////////////////////////////////////////////////////////////////////
 
@@ -226,6 +249,8 @@ namespace slamware_ros_sdk
     private:
         ros::Publisher pubSystemStatus_;
         ros::Publisher pubRelocalizaitonStatus_;
+        ros::Publisher pubForcePoseStatus_;
+        ros::Publisher pubFreezeLocalizationStatus_;
         std::optional<slamtec_aurora_sdk_device_status_t> lastDeviceStatus_;
         std::optional<slamtec_aurora_sdk_relocalization_status_type_t> lastRelocalizationStatus_;
     };
@@ -252,6 +277,9 @@ namespace slamware_ros_sdk
 
         ros::Publisher pubStereoKeyPoints_;
         uint64_t lastTimestamp_;
+        uint64_t lastPreviewTimestamp_{0};
+
+        void publishCameraPreview_();
     };
 
     //////////////////////////////////////////////////////////////////////////
