@@ -12,10 +12,13 @@
 
 #include "server_workers.h"
 
-#include <slamware_ros_sdk/SyncGetStcm.h>
-#include <slamware_ros_sdk/SyncSetStcm.h>
+#include <slamware_ros_sdk/MapWithHint.h>
+#include <slamware_ros_sdk/ForcePoseRequest.h>
+#include <slamware_ros_sdk/FreezeLocalizationRequest.h>
 #include <slamware_ros_sdk/RelocalizationRequest.h>
 #include <slamware_ros_sdk/RelocalizationCancelRequest.h>
+#include <slamware_ros_sdk/SyncGetStcm.h>
+#include <slamware_ros_sdk/SyncSetStcm.h>
 #include <slamware_ros_sdk/SyncMapRequest.h>
 #include <slamware_ros_sdk/ClearMapRequest.h>
 #include <slamware_ros_sdk/SetMapUpdateRequest.h>
@@ -150,8 +153,11 @@ namespace slamware_ros_sdk
         template <class SrvMsgT>
         ros::ServiceServer advertiseService_T_(const std::string &srvMsgTopic, typename srv_cb_help_t<SrvMsgT>::srv_cb_perform_fun_t mfpCbPerform);
 
+        bool srvCbMapWithHint_(MapWithHint::Request &req, MapWithHint::Response &resp);
         bool srvCbSyncGetStcm_(SyncGetStcm::Request &req, SyncGetStcm::Response &resp);
         bool srvCbSyncSetStcm_(SyncSetStcm::Request &req, SyncSetStcm::Response &resp);
+        bool srvCbForcePoseRequest_(ForcePoseRequest::Request &req, ForcePoseRequest::Response &resp);
+        bool srvCbFreezeLocalizationRequest_(FreezeLocalizationRequest::Request &req, FreezeLocalizationRequest::Response &resp);
 
         bool srvCbRelocalizationRequest_(slamware_ros_sdk::RelocalizationRequest::Request &req, slamware_ros_sdk::RelocalizationRequest::Response &resp);
 
@@ -186,8 +192,11 @@ namespace slamware_ros_sdk
         // rpos::actions::VelocityControlMoveAction velocityControllAction_;
 
         // services
+        ros::ServiceServer srvMapWithHint_;
         ros::ServiceServer srvSyncGetStcm_;
         ros::ServiceServer srvSyncSetStcm_;
+        ros::ServiceServer force_pose_request_srv_;
+        ros::ServiceServer freeze_localization_request_srv_;
         ros::ServiceServer relocalization_request_srv_;
 
         std::thread workThread_;

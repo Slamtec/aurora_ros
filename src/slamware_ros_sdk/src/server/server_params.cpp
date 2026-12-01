@@ -7,6 +7,18 @@
 
 #include <cmath>
 
+namespace {
+
+template <typename T>
+void loadParam(const ros::NodeHandle &node, const std::string &name, T &value)
+{
+    if (node.hasParam(name) && !node.getParam(name, value)) {
+        ROS_WARN_STREAM("Invalid type for parameter '" << name << "'; using default");
+    }
+}
+
+}  // namespace
+
 namespace slamware_ros_sdk
 {
 
@@ -27,6 +39,7 @@ namespace slamware_ros_sdk
         ip_address = "192.168.11.1";
         robot_port = 1445;
         reconn_wait_ms = (1000U * 3U);
+        map_transfer_timeout_s = 1800;
 
         angle_compensate = true;
         ladar_data_clockwise = true;
@@ -55,6 +68,7 @@ namespace slamware_ros_sdk
         robot_basic_state_pub_period = 0.1f;
         odometry_pub_period = 0.1f;
         enhanced_imaging_pub_period = 0.05f;
+        sensor_tf_retry_period = 1.0f;
 
         scan_topic = "/slamware_ros_sdk_server_node/scan";
         robot_pose_topic = "/slamware_ros_sdk_server_node/robot_pose";
@@ -63,6 +77,9 @@ namespace slamware_ros_sdk
         map_info_topic = "/slamware_ros_sdk_server_node/map_metadata";
         system_status_topic_name = "/slamware_ros_sdk_server_node/system_status";
         relocalization_status_topic_name = "/slamware_ros_sdk_server_node/relocalization_status";
+        force_pose_status_topic_name = "/slamware_ros_sdk_server_node/force_pose_status";
+        freeze_localization_status_topic_name = "/slamware_ros_sdk_server_node/freeze_localization_status";
+        map_file_path = "data/auroramap.stcm";
         left_image_raw_topic_name = "/slamware_ros_sdk_server_node/left_image_raw";
         right_image_raw_topic_name = "/slamware_ros_sdk_server_node/right_image_raw";
         point_cloud_topic_name = "/slamware_ros_sdk_server_node/point_cloud";
@@ -83,57 +100,62 @@ namespace slamware_ros_sdk
     void ServerParams::setBy(const ros::NodeHandle &nhRos)
     {
 
-        nhRos.getParam("event_period", event_period);
+        loadParam(nhRos, "event_period", event_period);
 
         // new ----------------
-        nhRos.getParam("ip_address", ip_address);
-        nhRos.getParam("reconn_wait_ms", reconn_wait_ms);
+        loadParam(nhRos, "ip_address", ip_address);
+        loadParam(nhRos, "reconn_wait_ms", reconn_wait_ms);
+        loadParam(nhRos, "map_transfer_timeout_s", map_transfer_timeout_s);
 
-        nhRos.getParam("angle_compensate", angle_compensate);
-        nhRos.getParam("ladar_data_clockwise", ladar_data_clockwise);
+        loadParam(nhRos, "angle_compensate", angle_compensate);
+        loadParam(nhRos, "ladar_data_clockwise", ladar_data_clockwise);
 
-        nhRos.getParam("robot_frame", robot_frame);
-        nhRos.getParam("laser_frame", laser_frame);
-        nhRos.getParam("map_frame", map_frame);
-        nhRos.getParam("imu_frame", imu_frame);
-        nhRos.getParam("camera_left", camera_left);
-        nhRos.getParam("camera_right", camera_right);
-        nhRos.getParam("odom_frame", odom_frame);
+        loadParam(nhRos, "robot_frame", robot_frame);
+        loadParam(nhRos, "laser_frame", laser_frame);
+        loadParam(nhRos, "map_frame", map_frame);
+        loadParam(nhRos, "imu_frame", imu_frame);
+        loadParam(nhRos, "camera_left", camera_left);
+        loadParam(nhRos, "camera_right", camera_right);
+        loadParam(nhRos, "odom_frame", odom_frame);
 
-        nhRos.getParam("robot_pose_pub_period", robot_pose_pub_period);
-        nhRos.getParam("scan_pub_period", scan_pub_period);
-        nhRos.getParam("map_update_period", map_update_period);
-        nhRos.getParam("map_pub_period", map_pub_period);
+        loadParam(nhRos, "robot_pose_pub_period", robot_pose_pub_period);
+        loadParam(nhRos, "scan_pub_period", scan_pub_period);
+        loadParam(nhRos, "map_update_period", map_update_period);
+        loadParam(nhRos, "map_pub_period", map_pub_period);
 
-        nhRos.getParam("map_sync_once_get_max_wh", map_sync_once_get_max_wh);
-        nhRos.getParam("map_update_near_robot_half_wh", map_update_near_robot_half_wh);
+        loadParam(nhRos, "map_sync_once_get_max_wh", map_sync_once_get_max_wh);
+        loadParam(nhRos, "map_update_near_robot_half_wh", map_update_near_robot_half_wh);
 
-        nhRos.getParam("imu_raw_data_period", imu_raw_data_period);
-        nhRos.getParam("system_status_pub_period", system_status_pub_period);
-        nhRos.getParam("stereo_image_pub_period", stereo_image_pub_period);
-        nhRos.getParam("point_cloud_pub_period", point_cloud_pub_period);
-        nhRos.getParam("robot_basic_state_pub_period", robot_basic_state_pub_period);
-        nhRos.getParam("odometry_pub_period", odometry_pub_period);
+        loadParam(nhRos, "imu_raw_data_period", imu_raw_data_period);
+        loadParam(nhRos, "system_status_pub_period", system_status_pub_period);
+        loadParam(nhRos, "stereo_image_pub_period", stereo_image_pub_period);
+        loadParam(nhRos, "point_cloud_pub_period", point_cloud_pub_period);
+        loadParam(nhRos, "robot_basic_state_pub_period", robot_basic_state_pub_period);
+        loadParam(nhRos, "odometry_pub_period", odometry_pub_period);
+        loadParam(nhRos, "sensor_tf_retry_period", sensor_tf_retry_period);
 
-        nhRos.getParam("scan_topic", scan_topic);
-        nhRos.getParam("robot_pose_topic", robot_pose_topic);
-        nhRos.getParam("odom_topic", odom_topic);
-        nhRos.getParam("map_topic", map_topic);
-        nhRos.getParam("map_info_topic", map_info_topic);
-        nhRos.getParam("system_status_topic_name", system_status_topic_name);
-        nhRos.getParam("relocalization_status_topic_name", relocalization_status_topic_name);
-        nhRos.getParam("left_image_raw_topic_name", left_image_raw_topic_name);
-        nhRos.getParam("right_image_raw_topic_name", right_image_raw_topic_name);
-        nhRos.getParam("point_cloud_topic_name", point_cloud_topic_name);
-        nhRos.getParam("stereo_keypoints_topic_name", stereo_keypoints_topic_name);
-        nhRos.getParam("imu_raw_data_topic", imu_raw_data_topic);
+        loadParam(nhRos, "scan_topic", scan_topic);
+        loadParam(nhRos, "robot_pose_topic", robot_pose_topic);
+        loadParam(nhRos, "odom_topic", odom_topic);
+        loadParam(nhRos, "map_topic", map_topic);
+        loadParam(nhRos, "map_info_topic", map_info_topic);
+        loadParam(nhRos, "system_status_topic_name", system_status_topic_name);
+        loadParam(nhRos, "relocalization_status_topic_name", relocalization_status_topic_name);
+        loadParam(nhRos, "force_pose_status_topic_name", force_pose_status_topic_name);
+        loadParam(nhRos, "freeze_localization_status_topic_name", freeze_localization_status_topic_name);
+        loadParam(nhRos, "map_file_path", map_file_path);
+        loadParam(nhRos, "left_image_raw_topic_name", left_image_raw_topic_name);
+        loadParam(nhRos, "right_image_raw_topic_name", right_image_raw_topic_name);
+        loadParam(nhRos, "point_cloud_topic_name", point_cloud_topic_name);
+        loadParam(nhRos, "stereo_keypoints_topic_name", stereo_keypoints_topic_name);
+        loadParam(nhRos, "imu_raw_data_topic", imu_raw_data_topic);
         // Enhanced imaging topics
-        nhRos.getParam("depth_image_raw_topic_name", depth_image_raw_topic_name);
-        nhRos.getParam("depth_image_colorized_topic_name", depth_image_colorized_topic_name);
-        nhRos.getParam("semantic_segmentation_topic_name", semantic_segmentation_topic_name);
+        loadParam(nhRos, "depth_image_raw_topic_name", depth_image_raw_topic_name);
+        loadParam(nhRos, "depth_image_colorized_topic_name", depth_image_colorized_topic_name);
+        loadParam(nhRos, "semantic_segmentation_topic_name", semantic_segmentation_topic_name);
 
-        nhRos.getParam("no_preview_image", no_preview_image);
-        nhRos.getParam("raw_image_on", raw_image_on);
+        loadParam(nhRos, "no_preview_image", no_preview_image);
+        loadParam(nhRos, "raw_image_on", raw_image_on);
     }
 
 }

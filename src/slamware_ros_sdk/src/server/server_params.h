@@ -18,6 +18,7 @@ namespace slamware_ros_sdk
         std::string ip_address;
         int robot_port;
         int reconn_wait_ms;
+        int map_transfer_timeout_s;
 
         bool angle_compensate;
         bool ladar_data_clockwise;
@@ -44,6 +45,7 @@ namespace slamware_ros_sdk
         float robot_basic_state_pub_period;
         float odometry_pub_period;
         float enhanced_imaging_pub_period;
+        float sensor_tf_retry_period;
 
         float event_period;
 
@@ -52,6 +54,9 @@ namespace slamware_ros_sdk
         std::string map_info_topic;
         std::string system_status_topic_name;
         std::string relocalization_status_topic_name;
+        std::string force_pose_status_topic_name;
+        std::string freeze_localization_status_topic_name;
+        std::string map_file_path;
         std::string left_image_raw_topic_name;
         std::string right_image_raw_topic_name;
         std::string point_cloud_topic_name;

@@ -1,0 +1,12 @@
+<launch>
+  <arg name="server_node_name" default="slamware_ros_sdk_server_node" />
+  <arg name="points_file_path" default="$(find slamware_ros_sdk)/data/points.txt" />
+
+  <node pkg="slamware_ros_sdk" type="slamware_ros_sdk_point_manager_node" name="slamware_ros_sdk_point_manager_node" output="screen">
+    <param name="server_node_name" value="$(arg server_node_name)"/>
+    <param name="robot_pose_topic" value="/$(arg server_node_name)/robot_pose"/>
+    <param name="force_pose_status_topic" value="/$(arg server_node_name)/force_pose_status"/>
+    <param name="points_file_path" value="$(arg points_file_path)"/>
+    <param name="force_timeout_s" value="10"/>
+  </node>
+</launch>
