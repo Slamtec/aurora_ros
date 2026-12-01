@@ -1,7 +1,10 @@
 #include  "slamware_ros_sdk_server.h"
+#include <cstdint>
+#include <fstream>
 #include <stdexcept>
 #include <cmath>
 #include <memory>
+#include <sstream>
 #include <cv_bridge/cv_bridge.h>
 
 namespace slamware_ros_sdk {
@@ -9,8 +12,206 @@ namespace slamware_ros_sdk {
     using namespace std::placeholders;
     //////////////////////////////////////////////////////////////////////////
 
+    namespace
+    {
+        static constexpr float kForcePoseSearchRadius_ = 8.0f;
+        static constexpr std::uint32_t kForcePoseMaxCandidates_ = 10U;
+        static constexpr std::int32_t kForcePoseMapId_ = -1;
+
+        static void copyPoseMsgToAuroraPose_(const geometry_msgs::msg::Pose &src, slamtec_aurora_sdk_pose_se3_t &dst)
+        {
+            dst.translation.x = static_cast<float>(src.position.x);
+            dst.translation.y = static_cast<float>(src.position.y);
+            dst.translation.z = static_cast<float>(src.position.z);
+            dst.quaternion.x = static_cast<float>(src.orientation.x);
+            dst.quaternion.y = static_cast<float>(src.orientation.y);
+            dst.quaternion.z = static_cast<float>(src.orientation.z);
+            dst.quaternion.w = static_cast<float>(src.orientation.w);
+        }
+
+        static const char *forcePoseStatusToStr_(slamtec_aurora_sdk_pose_recovery_status_t status)
+        {
+            switch (status)
+            {
+            case SLAMTEC_AURORA_SDK_POSE_RECOVERY_STATUS_NONE:
+                return "ForcePoseNone";
+            case SLAMTEC_AURORA_SDK_POSE_RECOVERY_STATUS_IN_PROGRESS:
+                return "ForcePoseInProgress";
+            case SLAMTEC_AURORA_SDK_POSE_RECOVERY_STATUS_SUCCEED:
+                return "ForcePoseSucceed";
+            case SLAMTEC_AURORA_SDK_POSE_RECOVERY_STATUS_FAILED:
+                return "ForcePoseFailed";
+            default:
+                return "ForcePoseUnknown";
+            }
+        }
+
+        static const char *freezeLocalizationStatusToStr_(slamtec_aurora_sdk_mapping_flag_t flags)
+        {
+            if (flags & SLAMTEC_AURORA_SDK_MAPPING_FLAG_LOCALIZATION_FREEZING) return "FreezeLocalizationFreezing";
+            if (flags & SLAMTEC_AURORA_SDK_MAPPING_FLAG_LOCALIZATION_RESUMING) return "FreezeLocalizationResuming";
+            if (flags & SLAMTEC_AURORA_SDK_MAPPING_FLAG_LOCALIZATION_FROZEN) return "FreezeLocalizationFrozen";
+            return "FreezeLocalizationRunning";
+        }
+
+        static bool freezeLocalizationStateMeansOn_(slamtec_aurora_sdk_mapping_flag_t flags)
+        {
+            return (flags & (SLAMTEC_AURORA_SDK_MAPPING_FLAG_LOCALIZATION_FREEZING |
+                             SLAMTEC_AURORA_SDK_MAPPING_FLAG_LOCALIZATION_FROZEN)) != 0;
+        }
+
+        static bool fileExists_(const std::string &path)
+        {
+            std::ifstream ifs(path.c_str(), std::ios::binary);
+            return ifs.good();
+        }
+
+        static bool waitForMapUploadSessionInactive_(rp::standalone::aurora::RemoteSDK *aurora, int timeout_s, std::string &errMsg)
+        {
+            errMsg.clear();
+            const auto start = std::chrono::steady_clock::now();
+            while (aurora && aurora->mapManager.isSessionActive())
+            {
+                aurora->mapManager.abortSession();
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+                const auto elapsedS = std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::steady_clock::now() - start).count();
+                if (elapsedS > timeout_s)
+                {
+                    errMsg = "timed out waiting for previous map session to stop";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        static bool uploadMapWithProgress_(rp::standalone::aurora::RemoteSDK *aurora,
+                                           const std::string &mapfile,
+                                           int upload_timeout_s,
+                                           std::string &errMsg,
+                                           const slamtec_aurora_sdk_mapstorage_session_options_t *options = nullptr)
+        {
+            errMsg.clear();
+            if (!aurora)
+            {
+                errMsg = "aurora sdk is not available";
+                return false;
+            }
+
+            if (!fileExists_(mapfile))
+            {
+                errMsg = "cannot open map file: " + mapfile;
+                return false;
+            }
+
+            std::string abortErrMsg;
+            if (!waitForMapUploadSessionInactive_(aurora, 5, abortErrMsg))
+            {
+                errMsg = abortErrMsg;
+                return false;
+            }
+
+            slamtec_aurora_sdk_errorcode_t startEc = SLAMTEC_AURORA_SDK_ERRORCODE_OK;
+            const bool started = options
+                ? aurora->mapManager.startSession(mapfile.c_str(),
+                    SLAMTEC_AURORA_SDK_MAPSTORAGE_SESSION_TYPE_UPLOAD, *options, nullptr, nullptr, &startEc)
+                : aurora->mapManager.startUploadSession(mapfile.c_str(), nullptr, nullptr, &startEc);
+            if (!started)
+            {
+                errMsg = "failed to start map upload session, ec=" + std::to_string(static_cast<int>(startEc));
+                return false;
+            }
+
+            const auto start = std::chrono::steady_clock::now();
+            slamtec_aurora_sdk_mapstorage_session_status_t lastStatus{};
+            bool hasStatus = false;
+
+            while (aurora->mapManager.isSessionActive())
+            {
+                slamtec_aurora_sdk_mapstorage_session_status_t status{};
+                if (!aurora->mapManager.querySessionStatus(status))
+                {
+                    errMsg = "failed to query map upload status";
+                    return false;
+                }
+                lastStatus = status;
+                hasStatus = true;
+                RCLCPP_INFO(rclcpp::get_logger("slamware ros sdk server"), "Map upload progress: %f", status.progress);
+
+                const auto elapsedS = std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::steady_clock::now() - start).count();
+                if (elapsedS > upload_timeout_s)
+                {
+                    aurora->mapManager.abortSession();
+                    errMsg = "map upload timeout";
+                    return false;
+                }
+
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+
+            slamtec_aurora_sdk_mapstorage_session_status_t finalStatus{};
+            if (aurora->mapManager.querySessionStatus(finalStatus))
+            {
+                lastStatus = finalStatus;
+                hasStatus = true;
+            }
+
+            if (!hasStatus || lastStatus.flags != SLAMTEC_AURORA_SDK_MAPSTORAGE_SESSION_STATUS_FINISHED)
+            {
+                std::ostringstream oss;
+                oss << "map upload failed";
+                if (hasStatus)
+                {
+                    oss << ", final_flags=" << static_cast<int>(lastStatus.flags)
+                        << ", progress=" << lastStatus.progress;
+                }
+                errMsg = oss.str();
+                return false;
+            }
+
+            RCLCPP_INFO(rclcpp::get_logger("slamware ros sdk server"), "Map uploaded successfully");
+            return true;
+        }
+
+        static bool queryForcePoseStatus_(rp::standalone::aurora::RemoteSDK *aurora,
+                                          slamtec_aurora_sdk_pose_recovery_status_t &status_out,
+                                          slamtec_aurora_sdk_errorcode_t *errcode_out = nullptr)
+        {
+            if (!aurora)
+            {
+                if (errcode_out)
+                {
+                    *errcode_out = SLAMTEC_AURORA_SDK_ERRORCODE_INVALID_ARGUMENT;
+                }
+                return false;
+            }
+            slamtec_aurora_sdk_tracking_status_desc_t trackingStatus{};
+            if (!aurora->controller.getTrackingStatus(trackingStatus, 100, errcode_out)) return false;
+            status_out = trackingStatus.pose_recovery_status;
+            return true;
+        }
+
+        static bool queryFreezeLocalizationStatus_(rp::standalone::aurora::RemoteSDK *aurora,
+                                                   slamtec_aurora_sdk_mapping_flag_t &flags_out,
+                                                   slamtec_aurora_sdk_errorcode_t *errcode_out = nullptr)
+        {
+            if (!aurora)
+            {
+                if (errcode_out)
+                {
+                    *errcode_out = SLAMTEC_AURORA_SDK_ERRORCODE_INVALID_ARGUMENT;
+                }
+                return false;
+            }
+            return aurora->dataProvider.getMappingFlags(flags_out, errcode_out);
+        }
+    } // namespace
+
     SlamwareRosSdkServer::SlamwareRosSdkServer()
-        : Node("slamware_ros_sdk_server")
+        : Node("slamware_ros_sdk_server",
+            rclcpp::NodeOptions().automatically_declare_parameters_from_overrides(true))
         , state_(ServerStateNotInit)
         , isStopRequested_(false)
         , relocalization_active_(false)
@@ -229,12 +430,11 @@ namespace slamware_ros_sdk {
 
     bool SlamwareRosSdkServer::init_(std::string& /*errMsg*/)
     {
-        // params_.resetToDefault();  // TODO:
-        std::string ip = params_.getParameter<std::string>("ip_address");
-        RCLCPP_INFO(rclcpp::get_logger("slamware ros sdk server"), "ip:%s", ip.c_str());
-        
         auroraSdkConnected_.store(false);
         params_.setBy(shared_from_this());
+        RCLCPP_INFO(rclcpp::get_logger("slamware ros sdk server"), "ip:%s, map_frame:%s",
+            params_.getParameter<std::string>("ip_address").c_str(),
+            params_.getParameter<std::string>("map_frame").c_str());
         {
             std::lock_guard<std::mutex> lkGuard(workDatLock_);
             workDat_ = std::make_shared<ServerWorkData>();
@@ -250,6 +450,13 @@ namespace slamware_ros_sdk {
             serverWorkers_.clear();
 
             const auto defaultUpdateIntervalForNoneUpdateWorkers = std::chrono::milliseconds(1000u * 60u);
+
+            if (0 < params_.getParameter<float>("sensor_tf_retry_period"))
+            {
+                auto svrWk = std::make_shared<ServerSensorTransformWorker>(this, "SensorTF",
+                    sfConvFloatSecToChronoMs_(params_.getParameter<float>("sensor_tf_retry_period")));
+                serverWorkers_.push_back(svrWk);
+            }
 
             {
                 auto svrWk = std::make_shared<ServerOdometryWorker>(this, "Odometry", sfConvFloatSecToChronoMs_(params_.getParameter<float>("odometry_pub_period")));
@@ -339,13 +546,17 @@ namespace slamware_ros_sdk {
 
         // init all services
         {
-            srvSyncGetStcm_ = this->create_service<slamware_ros_sdk::srv::SyncGetStcm>(
-                "/slamware_ros_sdk_server_node/sync_get_stcm",
-                std::bind(&SlamwareRosSdkServer::srvCbSyncGetStcm_, this, std::placeholders::_1, std::placeholders::_2));
+            srvMapWithHint_ = this->create_service<slamware_ros_sdk::srv::MapWithHint>(
+                "/slamware_ros_sdk_server_node/map_with_hint",
+                std::bind(&SlamwareRosSdkServer::srvCbMapWithHint_, this, std::placeholders::_1, std::placeholders::_2));
 
-            srvSyncSetStcm_ = this->create_service<slamware_ros_sdk::srv::SyncSetStcm>(
-                "/slamware_ros_sdk_server_node/sync_set_stcm",
-                std::bind(&SlamwareRosSdkServer::srvCbSyncSetStcm_, this, std::placeholders::_1, std::placeholders::_2));
+            force_pose_request_srv_ = this->create_service<slamware_ros_sdk::srv::ForcePoseRequest>(
+                "/slamware_ros_sdk_server_node/force_pose",
+                std::bind(&SlamwareRosSdkServer::srvCbForcePoseRequest_, this, std::placeholders::_1, std::placeholders::_2));
+
+            freeze_localization_request_srv_ = this->create_service<slamware_ros_sdk::srv::FreezeLocalizationRequest>(
+                "/slamware_ros_sdk_server_node/freeze_localization",
+                std::bind(&SlamwareRosSdkServer::srvCbFreezeLocalizationRequest_, this, std::placeholders::_1, std::placeholders::_2));
 
             relocalization_request_srv_ = this->create_service<slamware_ros_sdk::srv::RelocalizationRequest>(
                 "/slamware_ros_sdk_server_node/relocalization",
@@ -366,6 +577,11 @@ namespace slamware_ros_sdk {
         {
             serverWorkers_.clear();
         }
+
+        force_pose_request_srv_.reset();
+        freeze_localization_request_srv_.reset();
+        relocalization_request_srv_.reset();
+        srvMapWithHint_.reset();
 
         {
             std::lock_guard<std::mutex> lkGuard(workDatLock_);
@@ -599,108 +815,152 @@ namespace slamware_ros_sdk {
         relocalization_active_.store(false);
     }
 
-    //////////////////////////////////////////////////////////////////////////
-    bool SlamwareRosSdkServer::srvCbSyncGetStcm_(slamware_ros_sdk::srv::SyncGetStcm::Request::SharedPtr req, slamware_ros_sdk::srv::SyncGetStcm::Response::SharedPtr resp)
+    bool SlamwareRosSdkServer::srvCbMapWithHint_(slamware_ros_sdk::srv::MapWithHint::Request::SharedPtr req,
+                                                 slamware_ros_sdk::srv::MapWithHint::Response::SharedPtr resp)
     {
-        const char *mapfile = req->mapfile.c_str();     
         auto aurora = safeGetAuroraSdk();
-        std::promise<int> resultPromise;
-        auto resultFuture = resultPromise.get_future();
-
-        auto resultCallback = [](void *userData, int isOK)
+        if (!aurora)
         {
-            auto promise = reinterpret_cast<std::promise<bool> *>(userData);
-            promise->set_value(isOK != 0);
-        };
-
-        if (!aurora->mapManager.startDownloadSession(mapfile, resultCallback, &resultPromise))
-        {
-            RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Failed to start map storage session");
             resp->success = false;
-            resp->message = "Failed to start map storage session";
+            resp->message = "Failed to get aurora sdk";
             return false;
         }
 
-        while (resultFuture.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout)
+        const std::string mapFilePath = params_.getParameter<std::string>("map_file_path");
+        if (mapFilePath.empty())
         {
-            slamtec_aurora_sdk_mapstorage_session_status_t status;
-            if (!aurora->mapManager.querySessionStatus(status))
-            {
-                RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Failed to query storage status");
-                resp->success = false;
-                resp->message = "Failed to query storage status";
-                return false;
-            }
-
-            RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "Map download progress: %f", status.progress);
-            std::this_thread::yield();
-        }
-
-        int result = resultFuture.get();
-        if (result == 0)
-        {
-            RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Failed to save map");
             resp->success = false;
-            resp->message = "Failed to save map";
+            resp->message = "map_file_path is empty";
             return false;
         }
 
-        RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "Map saved successfully");
+        slamtec_aurora_sdk_errorcode_t ec = SLAMTEC_AURORA_SDK_ERRORCODE_OK;
+        if (!aurora->controller.requireMapReset(SLAMTEC_AURORA_SDK_REMOTE_SERVER_DEFAULT_TIMEOUT, &ec))
+        {
+            std::ostringstream oss;
+            oss << "Failed to request map reset, ec=" << ec;
+            resp->success = false;
+            resp->message = oss.str();
+            return false;
+        }
+
+        slamtec_aurora_sdk_pose_se3_t hintPose;
+        copyPoseMsgToAuroraPose_(req->pose, hintPose);
+        slamtec_aurora_sdk_mapstorage_session_options_t options{};
+        options.load.flags = SLAMTEC_AURORA_SDK_MAPSTORAGE_SESSION_OPTION_PAUSE_DURING_LOADING |
+                             SLAMTEC_AURORA_SDK_MAPSTORAGE_SESSION_OPTION_HAS_RESUME_POSE;
+        options.load.resume_pose_twb = hintPose;
+
+        std::string uploadErrMsg;
+        if (!uploadMapWithProgress_(aurora, mapFilePath, 120, uploadErrMsg, &options))
+        {
+            resp->success = false;
+            resp->message = uploadErrMsg;
+            return false;
+        }
+
         resp->success = true;
-        resp->message = "Map saved successfully";
+        resp->message = "Map load with hint completed successfully";
         return true;
     }
 
-    bool SlamwareRosSdkServer::srvCbSyncSetStcm_(slamware_ros_sdk::srv::SyncSetStcm::Request::SharedPtr req, slamware_ros_sdk::srv::SyncSetStcm::Response::SharedPtr resp)
+    bool SlamwareRosSdkServer::srvCbForcePoseRequest_(slamware_ros_sdk::srv::ForcePoseRequest::Request::SharedPtr req,
+                                                      slamware_ros_sdk::srv::ForcePoseRequest::Response::SharedPtr resp)
     {
         auto aurora = safeGetAuroraSdk();
+        if (!aurora)
         {
-            std::promise<bool> resultPromise;
-            auto resultFuture = resultPromise.get_future();
-
-            auto resultCallback = [](void *userData, int isOK)
-            {
-                auto promise = reinterpret_cast<std::promise<bool> *>(userData);
-                promise->set_value(isOK != 0);
-            };
-            RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "Starting map upload %s", req->mapfile.c_str());
-            if (!aurora->mapManager.startUploadSession(req->mapfile.c_str(), resultCallback, &resultPromise))
-            {
-                RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Failed to start map upload session");
-                resp->success = false;
-                resp->message = "Failed to start map upload session";
-                return false;
-            }
-
-            while (resultFuture.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout)
-            {
-                slamtec_aurora_sdk_mapstorage_session_status_t status;
-                if (!aurora->mapManager.querySessionStatus(status))
-                {
-                    RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Failed to query upload status");
-                    resp->success = false;
-                    resp->message = "Failed to query upload status";
-                    return false;
-                }
-
-                RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "Map upload progress: %f", status.progress);
-                std::this_thread::yield();
-            }
-
-            int result = resultFuture.get();
-            if (result == 0)
-            {
-                RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Failed to upload map");
-                resp->success = false;
-                resp->message = "Failed to upload map";
-                return false;
-            }
-
-            RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "Map uploaded successfully");
-            resp->success = true;
-            resp->message = "Map uploaded successfully";
+            RCLCPP_ERROR(this->get_logger(), "Failed to get aurora sdk");
+            resp->success = false;
+            return false;
         }
-        requestSyncMap();
+
+        slamtec_aurora_sdk_pose_recovery_status_t current_status = SLAMTEC_AURORA_SDK_POSE_RECOVERY_STATUS_NONE;
+        slamtec_aurora_sdk_errorcode_t ec = SLAMTEC_AURORA_SDK_ERRORCODE_OK;
+        if (queryForcePoseStatus_(aurora, current_status, &ec))
+        {
+            if (current_status == SLAMTEC_AURORA_SDK_POSE_RECOVERY_STATUS_IN_PROGRESS)
+            {
+                RCLCPP_INFO(this->get_logger(), "Force pose already in progress (status=%s)", forcePoseStatusToStr_(current_status));
+                resp->success = false;
+                return false;
+            }
+        }
+
+        slamtec_aurora_sdk_force_pose_request_t forcePoseRequest{};
+        copyPoseMsgToAuroraPose_(req->pose, forcePoseRequest.pose);
+        forcePoseRequest.search_radius = kForcePoseSearchRadius_;
+        forcePoseRequest.max_candidates = kForcePoseMaxCandidates_;
+        forcePoseRequest.map_id = kForcePoseMapId_;
+
+        if (!aurora->controller.requireForcePose(
+                forcePoseRequest,
+                SLAMTEC_AURORA_SDK_REMOTE_SERVER_DEFAULT_TIMEOUT,
+                &ec))
+        {
+            RCLCPP_ERROR(this->get_logger(), "Failed to request force pose, ec=%d", ec);
+            resp->success = false;
+            return false;
+        }
+
+        RCLCPP_INFO(this->get_logger(), "Force pose requested");
+        resp->success = true;
+        return true;
+    }
+
+    bool SlamwareRosSdkServer::srvCbFreezeLocalizationRequest_(slamware_ros_sdk::srv::FreezeLocalizationRequest::Request::SharedPtr req,
+                                                               slamware_ros_sdk::srv::FreezeLocalizationRequest::Response::SharedPtr resp)
+    {
+        auto aurora = safeGetAuroraSdk();
+        if (!aurora)
+        {
+            RCLCPP_ERROR(this->get_logger(), "Failed to get aurora sdk");
+            resp->success = false;
+            return false;
+        }
+
+        slamtec_aurora_sdk_mapping_flag_t current_flags = 0;
+        slamtec_aurora_sdk_errorcode_t ec = SLAMTEC_AURORA_SDK_ERRORCODE_OK;
+        if (queryFreezeLocalizationStatus_(aurora, current_flags, &ec))
+        {
+            const bool current_on = freezeLocalizationStateMeansOn_(current_flags);
+            const bool transition_busy =
+                (current_flags & (SLAMTEC_AURORA_SDK_MAPPING_FLAG_LOCALIZATION_FREEZING |
+                                  SLAMTEC_AURORA_SDK_MAPPING_FLAG_LOCALIZATION_RESUMING)) &&
+                (current_on != req->freeze);
+
+            if (transition_busy)
+            {
+                RCLCPP_INFO(this->get_logger(), "Freeze localization transition already in progress");
+                resp->success = false;
+                return false;
+            }
+
+            if (current_on == req->freeze)
+            {
+                RCLCPP_INFO(this->get_logger(), "Freeze localization already %s (status=%s is_frozen=%d)",
+                            req->freeze ? "on" : "off",
+                            freezeLocalizationStatusToStr_(current_flags),
+                            current_on ? 1 : 0);
+                resp->success = true;
+                return true;
+            }
+        }
+
+        const slamtec_aurora_sdk_resume_options_t resumeOptions{};
+        if (!aurora->controller.requestFreezeLocalization(
+                req->freeze,
+                resumeOptions,
+                SLAMTEC_AURORA_SDK_REMOTE_SERVER_DEFAULT_TIMEOUT,
+                &ec))
+        {
+            RCLCPP_ERROR(this->get_logger(), "Failed to request freeze localization, ec=%d", ec);
+            resp->success = false;
+            return false;
+        }
+
+        RCLCPP_INFO(this->get_logger(), "Freeze localization requested: freeze=%d", req->freeze ? 1 : 0);
+        resp->success = true;
         return true;
     }
 

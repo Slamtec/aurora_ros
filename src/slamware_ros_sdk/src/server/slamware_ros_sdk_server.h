@@ -4,6 +4,7 @@
 
 #include "rclcpp/rclcpp.hpp"
 #include <geometry_msgs/msg/point_stamped.hpp>
+#include <geometry_msgs/msg/pose.hpp>
 
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <std_srvs/srv/empty.hpp>
@@ -15,8 +16,9 @@
 #include <tf2/utils.h>
 #include <tf2_ros/transform_broadcaster.h>
 
-#include <slamware_ros_sdk/srv/sync_get_stcm.hpp>
-#include <slamware_ros_sdk/srv/sync_set_stcm.hpp>
+#include <slamware_ros_sdk/srv/map_with_hint.hpp>
+#include <slamware_ros_sdk/srv/force_pose_request.hpp>
+#include <slamware_ros_sdk/srv/freeze_localization_request.hpp>
 #include <slamware_ros_sdk/srv/relocalization_request.hpp>
 #include <slamware_ros_sdk/msg/relocalization_cancel_request.hpp>
 #include <slamware_ros_sdk/msg/sync_map_request.hpp>
@@ -117,11 +119,16 @@ namespace slamware_ros_sdk
         //////////////////////////////////////////////////////////////////////////
         // advertised services
         //////////////////////////////////////////////////////////////////////////
-        bool srvCbSyncGetStcm_(slamware_ros_sdk::srv::SyncGetStcm::Request::SharedPtr req, slamware_ros_sdk::srv::SyncGetStcm::Response::SharedPtr resp);
-        bool srvCbSyncSetStcm_(slamware_ros_sdk::srv::SyncSetStcm::Request::SharedPtr req, slamware_ros_sdk::srv::SyncSetStcm::Response::SharedPtr resp);
+        bool srvCbMapWithHint_(slamware_ros_sdk::srv::MapWithHint::Request::SharedPtr req, slamware_ros_sdk::srv::MapWithHint::Response::SharedPtr resp);
+        bool srvCbForcePoseRequest_(slamware_ros_sdk::srv::ForcePoseRequest::Request::SharedPtr req,
+                                    slamware_ros_sdk::srv::ForcePoseRequest::Response::SharedPtr resp);
+        bool srvCbFreezeLocalizationRequest_(slamware_ros_sdk::srv::FreezeLocalizationRequest::Request::SharedPtr req,
+                                             slamware_ros_sdk::srv::FreezeLocalizationRequest::Response::SharedPtr resp);
         bool srvCbRelocalizationRequest_(slamware_ros_sdk::srv::RelocalizationRequest::Request::SharedPtr req,
                                          slamware_ros_sdk::srv::RelocalizationRequest::Response::SharedPtr resp);
         rclcpp::Service<slamware_ros_sdk::srv::RelocalizationRequest>::SharedPtr relocalization_request_srv_;
+        rclcpp::Service<slamware_ros_sdk::srv::ForcePoseRequest>::SharedPtr force_pose_request_srv_;
+        rclcpp::Service<slamware_ros_sdk::srv::FreezeLocalizationRequest>::SharedPtr freeze_localization_request_srv_;
         void checkRelocalizationStatus();
 
     private:     
@@ -142,8 +149,7 @@ namespace slamware_ros_sdk
         rclcpp::Subscription<slamware_ros_sdk::msg::RelocalizationCancelRequest>::SharedPtr subRelocalizationCancel_;
         
         // services
-        rclcpp::Service<slamware_ros_sdk::srv::SyncGetStcm>::SharedPtr srvSyncGetStcm_;
-        rclcpp::Service<slamware_ros_sdk::srv::SyncSetStcm>::SharedPtr srvSyncSetStcm_;
+        rclcpp::Service<slamware_ros_sdk::srv::MapWithHint>::SharedPtr srvMapWithHint_;
 
         std::thread workThread_;
         rp::standalone::aurora::RemoteSDK *auroraSdk_;

@@ -2,6 +2,40 @@
 #include "server_params.h"
 
 #include <cmath>
+#include <cstdint>
+#include <exception>
+#include <limits>
+
+namespace {
+
+rclcpp::ParameterValue normalizeParameter(
+    const rclcpp::ParameterValue &value,
+    const rclcpp::ParameterValue &fallback,
+    bool &converted)
+{
+    converted = false;
+    if (value.get_type() == fallback.get_type()) {
+        return value;
+    }
+    if (fallback.get_type() == rclcpp::PARAMETER_DOUBLE &&
+        value.get_type() == rclcpp::PARAMETER_INTEGER) {
+        converted = true;
+        return rclcpp::ParameterValue(static_cast<double>(value.get<int64_t>()));
+    }
+    if (fallback.get_type() == rclcpp::PARAMETER_INTEGER &&
+        value.get_type() == rclcpp::PARAMETER_DOUBLE) {
+        const double number = value.get<double>();
+        if (std::isfinite(number) && std::trunc(number) == number &&
+            number >= static_cast<double>(std::numeric_limits<int64_t>::min()) &&
+            number < 9223372036854775808.0) {
+            converted = true;
+            return rclcpp::ParameterValue(static_cast<int64_t>(number));
+        }
+    }
+    return fallback;
+}
+
+}  // namespace
 
 namespace slamware_ros_sdk {
 
@@ -13,7 +47,7 @@ namespace slamware_ros_sdk {
     //////////////////////////////////////////////////////////////////////////
 
     ServerParams::ServerParams()
-    : Node("server_params")
+    : Node("server_params", rclcpp::NodeOptions().use_global_arguments(false))
     {
         resetToDefault();
     }
@@ -44,9 +78,12 @@ namespace slamware_ros_sdk {
         this->declare_parameter<float>("map_update_near_robot_half_wh", 8.0f);
 
         this->declare_parameter<float>("imu_raw_data_period", 0.005f);
+        this->declare_parameter<float>("robot_basic_state_pub_period", 0.1f);
         this->declare_parameter<float>("system_status_pub_period", 0.1f);
         this->declare_parameter<float>("stereo_image_pub_period", 0.05f);
+        this->declare_parameter<float>("enhanced_imaging_pub_period", 0.05f);
         this->declare_parameter<float>("point_cloud_pub_period", 0.2f);
+        this->declare_parameter<float>("sensor_tf_retry_period", 1.0f);
 
         this->declare_parameter<std::string>("scan_topic", "/slamware_ros_sdk_server_node/scan");
         this->declare_parameter<std::string>("robot_pose_topic", "/slamware_ros_sdk_server_node/robot_pose");
@@ -55,6 +92,9 @@ namespace slamware_ros_sdk {
         this->declare_parameter<std::string>("map_info_topic", "/slamware_ros_sdk_server_node/map_metadata");
         this->declare_parameter<std::string>("system_status_topic_name", "/slamware_ros_sdk_server_node/system_status");
         this->declare_parameter<std::string>("relocalization_status_topic_name", "/slamware_ros_sdk_server_node/relocalization_status");
+        this->declare_parameter<std::string>("force_pose_status_topic_name", "/slamware_ros_sdk_server_node/force_pose_status");
+        this->declare_parameter<std::string>("freeze_localization_status_topic_name", "/slamware_ros_sdk_server_node/freeze_localization_status");
+        this->declare_parameter<std::string>("map_file_path", "data/auroramap.stcm");
         this->declare_parameter<std::string>("left_image_raw_topic_name", "/slamware_ros_sdk_server_node/left_image_raw");
         this->declare_parameter<std::string>("right_image_raw_topic_name", "/slamware_ros_sdk_server_node/right_image_raw");
         this->declare_parameter<std::string>("point_cloud_topic_name", "/slamware_ros_sdk_server_node/point_cloud");
@@ -75,137 +115,47 @@ namespace slamware_ros_sdk {
 
     void ServerParams::setBy(const std::shared_ptr<rclcpp::Node> nhRos)
     {
-        std::string strVal;
-        bool bVal;
-        int iVal;
-        float fVal;
-        if (nhRos->has_parameter("ip_address")) {
-            nhRos->declare_parameter<std::string>("ip_address", strVal);
-        }
-        if (nhRos->has_parameter("reconn_wait_ms")) {
-            nhRos->declare_parameter<int>("reconn_wait_ms", iVal);
-        }
-        if (nhRos->has_parameter("angle_compensate")) {
-            nhRos->declare_parameter<bool>("angle_compensate", bVal);
-        }
-        if (nhRos->has_parameter("ladar_data_clockwise")) {
-            nhRos->declare_parameter<bool>("ladar_data_clockwise", bVal);
-        }
-
-        if (nhRos->has_parameter("robot_frame")) {
-            nhRos->declare_parameter<std::string>("robot_frame", strVal);
-        }
-        if (nhRos->has_parameter("laser_frame")) {
-            nhRos->declare_parameter<std::string>("laser_frame", strVal);
-        }
-        if (nhRos->has_parameter("map_frame")) {
-            nhRos->declare_parameter<std::string>("map_frame", strVal);
-        }
-        if (nhRos->has_parameter("odom_frame"))
+        // The launched node declares overrides during construction, preserving
+        // their supplied types. Declare only parameters without an override here.
+        const auto names = this->list_parameters({}, 1).names;
+        for (const auto &name : names)
         {
-            nhRos->declare_parameter<std::string>("odom_frame", strVal);
-        }
-        if (nhRos->has_parameter("imu_frame")) {
-            nhRos->declare_parameter<std::string>("imu_frame", strVal);
-        }
-        if (nhRos->has_parameter("camera_left")) {
-            nhRos->declare_parameter<std::string>("camera_left", strVal);
-        }
-        if (nhRos->has_parameter("camera_right")) {
-            nhRos->declare_parameter<std::string>("camera_right", strVal);
-        }
-        if (nhRos->has_parameter("odometry_pub_period"))
-        {
-            nhRos->declare_parameter<float>("odometry_pub_period", fVal);
-        }
-        if (nhRos->has_parameter("robot_pose_pub_period")) {
-            nhRos->declare_parameter<float>("robot_pose_pub_period", fVal);
-        }
-        if (nhRos->has_parameter("scan_pub_period")) {
-            nhRos->declare_parameter<float>("scan_pub_period", fVal);
-        }
-        if (nhRos->has_parameter("map_update_period")) {
-            nhRos->declare_parameter<float>("map_update_period", fVal);
-        }
-        if (nhRos->has_parameter("map_pub_period")) {
-            nhRos->declare_parameter<float>("map_pub_period", fVal);
-        }
-        if (nhRos->has_parameter("map_sync_once_get_max_wh")) {
-            nhRos->declare_parameter<float>("map_sync_once_get_max_wh", fVal);
-        }
-        if (nhRos->has_parameter("map_update_near_robot_half_wh")) {
-            nhRos->declare_parameter<float>("map_update_near_robot_half_wh", fVal);
-        }
-        if (nhRos->has_parameter("system_status_pub_period")) {
-            nhRos->declare_parameter<float>("system_status_pub_period", fVal);
-        }
-        if (nhRos->has_parameter("stereo_image_pub_period")) {
-            nhRos->declare_parameter<float>("stereo_image_pub_period", fVal);
-        }
-        if (nhRos->has_parameter("point_cloud_pub_period")) {
-            nhRos->declare_parameter<float>("point_cloud_pub_period", fVal);
-        }
-
-        if (nhRos->has_parameter("scan_topic")) {
-            nhRos->declare_parameter<std::string>("scan_topic", strVal);
-        }
-        if (nhRos->has_parameter("odom_topic"))
-        {
-            nhRos->declare_parameter<std::string>("odom_topic", strVal);
-        }
-        if (nhRos->has_parameter("robot_pose_topic")) {
-            nhRos->declare_parameter<std::string>("robot_pose_topic", strVal);
-        }
-        if (nhRos->has_parameter("map_topic")) {
-            nhRos->declare_parameter<std::string>("map_topic", strVal);
-        }
-        if (nhRos->has_parameter("map_info_topic")) {
-            nhRos->declare_parameter<std::string>("map_info_topic", strVal);
-        }
-        if (nhRos->has_parameter("system_status_topic_name")) {
-            nhRos->declare_parameter<std::string>("system_status_topic_name", strVal);
-        }
-        if (nhRos->has_parameter("relocalization_status_topic_name")) {
-            nhRos->declare_parameter<std::string>("relocalization_status_topic_name", strVal);
-        }
-        if (nhRos->has_parameter("left_image_raw_topic_name")) {
-            nhRos->declare_parameter<std::string>("left_image_raw_topic_name", strVal);
-        }
-        if (nhRos->has_parameter("right_image_raw_topic_name")) {
-            nhRos->declare_parameter<std::string>("right_image_raw_topic_name", strVal);
-        }
-        if (nhRos->has_parameter("point_cloud_topic_name")) {
-            nhRos->declare_parameter<std::string>("point_cloud_topic_name", strVal);
-        }
-        if (nhRos->has_parameter("stereo_keypoints_topic_name")) {
-            nhRos->declare_parameter<std::string>("stereo_keypoints_topic_name", strVal);
-        }
-        
-        // Enhanced imaging topics
-        if (nhRos->has_parameter("depth_image_raw_topic_name")) {
-            nhRos->declare_parameter<std::string>("depth_image_raw_topic_name", strVal);
-        }
-        if (nhRos->has_parameter("depth_image_colorized_topic_name")) {
-            nhRos->declare_parameter<std::string>("depth_image_colorized_topic_name", strVal);
-        }
-        if (nhRos->has_parameter("semantic_segmentation_topic_name")) {
-            nhRos->declare_parameter<std::string>("semantic_segmentation_topic_name", strVal);
-        }
-        if (nhRos->has_parameter("right_image_keypoints_topic_name")) {
-            nhRos->declare_parameter<std::string>("right_image_keypoints_topic_name", strVal);
-        }
-        
-        if (nhRos->has_parameter("imu_raw_data_topic")) {
-            nhRos->declare_parameter<std::string>("imu_raw_data_topic", strVal);
-        }
-        if (nhRos->has_parameter("imu_raw_data_period")) {
-            nhRos->declare_parameter<float>("imu_raw_data_period", fVal);
-        }
-        if (nhRos->has_parameter("no_preview_image")) {
-            nhRos->declare_parameter<bool>("imu_raw_data_period", bVal);
-        }
-        if (nhRos->has_parameter("raw_image_on")) {
-            nhRos->declare_parameter<bool>("raw_image_on", bVal);
+            const auto defaultValue = this->get_parameter(name).get_parameter_value();
+            try {
+                if (!nhRos->has_parameter(name)) {
+                    nhRos->declare_parameter(name, defaultValue);
+                }
+                const auto supplied = nhRos->get_parameter(name).get_parameter_value();
+                bool converted = false;
+                const auto normalized = normalizeParameter(supplied, defaultValue, converted);
+                if (supplied.get_type() != defaultValue.get_type()) {
+                    if (converted) {
+                        RCLCPP_WARN(nhRos->get_logger(),
+                            "Converted parameter '%s' to its expected numeric type", name.c_str());
+                    } else {
+                        RCLCPP_WARN(nhRos->get_logger(),
+                            "Invalid type for parameter '%s'; using default", name.c_str());
+                    }
+                }
+                if (supplied.get_type() != defaultValue.get_type()) {
+                    const auto nodeResult = nhRos->set_parameter(rclcpp::Parameter(name, normalized));
+                    if (!nodeResult.successful) {
+                        RCLCPP_WARN(nhRos->get_logger(),
+                            "Cannot update node parameter '%s': %s; using normalized value internally",
+                            name.c_str(), nodeResult.reason.c_str());
+                    }
+                }
+                const auto storeResult = this->set_parameter(rclcpp::Parameter(name, normalized));
+                if (!storeResult.successful) {
+                    RCLCPP_WARN(nhRos->get_logger(),
+                        "Cannot apply parameter '%s': %s; using default",
+                        name.c_str(), storeResult.reason.c_str());
+                }
+            } catch (const std::exception &error) {
+                RCLCPP_WARN(nhRos->get_logger(),
+                    "Cannot load parameter '%s': %s; using default",
+                    name.c_str(), error.what());
+            }
         }
     }
 
