@@ -42,3 +42,12 @@ roslaunch slamware_ros_sdk slamware_ros_sdk_server_and_view.launch ip_address:=1
 
 4.For detailed information about the aurora_ros_sdk_server_node, refer to the related Wiki documentation:
 <https://developer.slamtec.com/docs/slamware/aurora-ros2-sdk/slamware_ros_sdk_server_node/>
+
+## Camera image source
+
+With the default settings, the left/right image topics read the latest camera preview using
+the SDK camera-preview API. The SDK decodes the compressed stream before ROS publishes sensor_msgs/Image.
+Images continue updating without new tracking data while the camera stream is active; stereo_keypoints remains tracking-derived.
+
+raw_image_on=true retains the raw-image callback path. no_preview_image=true disables the compressed preview subscription.
+Topic names, RGB8 encoding and frame IDs are unchanged. Default preview pairs share a ROS publication timestamp; it is not the device capture timestamp.

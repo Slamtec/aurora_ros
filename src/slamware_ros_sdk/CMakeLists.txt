@@ -61,12 +61,14 @@ message(STATUS "")
 
 
 find_package(catkin REQUIRED COMPONENTS
+  geometry_msgs
   nav_msgs
   roscpp
   rospy
   sensor_msgs
   std_msgs
   tf
+  tf2_ros
   message_generation
   cv_bridge
 )
@@ -132,10 +134,22 @@ add_message_files(
   RelocalizationCancelRequest.msg
   SystemStatus.msg
   RelocalizationStatus.msg
+  ForcePoseStatus.msg
+  FreezeLocalizationStatus.msg
+  PointEntry.msg
 )
 
 add_service_files(
   FILES
+  ForcePoseRequest.srv
+  FreezeLocalizationRequest.srv
+  ListPoints.srv
+  PointAdd.srv
+  PointRemove.srv
+  PointRename.srv
+  ForcePoint.srv
+  MapWithHint.srv
+  MapPoint.srv
   RelocalizationRequest.srv
   SyncGetStcm.srv
   SyncSetStcm.srv
@@ -143,6 +157,7 @@ add_service_files(
 
 generate_messages(
   DEPENDENCIES
+  geometry_msgs
   nav_msgs
   sensor_msgs
   std_msgs
@@ -151,7 +166,7 @@ generate_messages(
 catkin_package(
   INCLUDE_DIRS include
   LIBRARIES slamware_ros_sdk
-  CATKIN_DEPENDS nav_msgs roscpp rospy sensor_msgs std_msgs tf message_runtime
+  CATKIN_DEPENDS geometry_msgs nav_msgs roscpp rospy sensor_msgs std_msgs tf tf2_ros message_runtime
 )
 
 include_directories(
@@ -190,7 +205,17 @@ ${AURORA_LIB_PATH}/libslamtec_aurora_remote_sdk.so
   rt
 )
 
-install(TARGETS ${PROJECT_NAME} ${PROJECT_NAME}_server_node
+add_executable(slamware_ros_sdk_point_manager_node
+  src/point_manager_node.cpp
+)
+add_dependencies(slamware_ros_sdk_point_manager_node ${PROJECT_NAME}_generate_messages_cpp)
+target_link_libraries(slamware_ros_sdk_point_manager_node
+  ${PROJECT_NAME}
+  ${catkin_LIBRARIES}
+  pthread
+)
+
+install(TARGETS ${PROJECT_NAME} ${PROJECT_NAME}_server_node ${PROJECT_NAME}_point_manager_node
   ARCHIVE DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION}
   LIBRARY DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION}
   RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
@@ -205,9 +230,15 @@ install(DIRECTORY include/${PROJECT_NAME}/
 install(FILES
   launch/slamware_ros_sdk_server_node.launch
   launch/view_slamware_ros_sdk_server_node.launch
+  launch/slamware_ros_sdk_point_manager.launch
+  launch/slamware_ros_sdk_server_and_points.launch
   DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}/launch
 )
 
 install(DIRECTORY rviz
+  DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}
+)
+
+install(DIRECTORY data
   DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}
 )

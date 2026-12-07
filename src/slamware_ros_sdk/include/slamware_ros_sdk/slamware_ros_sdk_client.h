@@ -5,7 +5,9 @@
 
 #pragma once
 
+#include <cstdint>
 #include <ros/ros.h>
+#include <geometry_msgs/Pose.h>
 #include <tf/message_filter.h>
 #include <slamware_ros_sdk/Vec2DInt32.h>
 #include <slamware_ros_sdk/Line2DFlt32Array.h>
@@ -33,6 +35,9 @@
 #include <slamware_ros_sdk/ClearLinesRequest.h>
 #include <slamware_ros_sdk/MoveLineRequest.h>
 #include <slamware_ros_sdk/MoveLinesRequest.h>
+#include <slamware_ros_sdk/MapWithHint.h>
+#include <slamware_ros_sdk/ForcePoseRequest.h>
+#include <slamware_ros_sdk/FreezeLocalizationRequest.h>
 #include <slamware_ros_sdk/SyncGetStcm.h>
 #include <slamware_ros_sdk/SyncSetStcm.h>
 
@@ -52,10 +57,10 @@ namespace slamware_ros_sdk
         void clearMap(const ClearMapRequest &msg) { pubClearMap_.publish(msg); }
         void setMapUpdate(const SetMapUpdateRequest &msg) { pubSetMapUpdate_.publish(msg); }
         void setMapLocalization(const SetMapLocalizationRequest &msg) { pubSetMapLocalization_.publish(msg); }
-
-        // get stcm and write to filePath.
+        bool requestForcePose(const geometry_msgs::Pose &pose, std::string &errMsg);
+        bool requestFreezeLocalization(bool freeze, std::string &errMsg);
+        bool requestMapWithHint(const geometry_msgs::Pose &pose, std::string &errMsg);
         bool syncGetStcm(std::string &errMsg, const std::string &filePath);
-        // load stcm from filePath, and upload to slamware.
         bool syncSetStcm(const std::string &mapfile, std::string &errMsg);
 
     private:
@@ -70,6 +75,9 @@ namespace slamware_ros_sdk
         ros::Publisher pubClearMap_;
         ros::Publisher pubSetMapUpdate_;
         ros::Publisher pubSetMapLocalization_;
+        ros::ServiceClient scForcePose_;
+        ros::ServiceClient scFreezeLocalization_;
+        ros::ServiceClient scMapWithHint_;
         ros::ServiceClient scSyncGetStcm_;
         ros::ServiceClient scSyncSetStcm_;
     };
