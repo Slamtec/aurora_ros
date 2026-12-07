@@ -15,6 +15,8 @@
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <sensor_msgs/msg/magnetic_field.hpp>
 #include <slamware_ros_sdk/msg/relocalization_status.hpp>
+#include <slamware_ros_sdk/msg/force_pose_status.hpp>
+#include <slamware_ros_sdk/msg/freeze_localization_status.hpp>
 #include <slamware_ros_sdk/msg/system_status.hpp>
 #include <std_msgs/msg/float64.hpp>
 #include <std_srvs/srv/empty.hpp>
@@ -22,6 +24,7 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <tf2_ros/transform_broadcaster.h>
+#include <tf2_ros/static_transform_broadcaster.h>
 #include <aurora_pubsdk_inc.h>
 #include <optional>
 #include <chrono>
@@ -30,6 +33,24 @@
 using namespace rp::standalone::aurora;
 
 namespace slamware_ros_sdk {
+
+    //////////////////////////////////////////////////////////////////////////
+    class ServerSensorTransformWorker : public ServerWorkerBase
+    {
+    public:
+        typedef ServerWorkerBase super_t;
+
+        ServerSensorTransformWorker(SlamwareRosSdkServer *pRosSdkServer,
+            const std::string &wkName, const std::chrono::milliseconds &triggerInterval);
+        bool reinitWorkLoop() override;
+
+    protected:
+        void doPerform() override;
+
+    private:
+        std::unique_ptr<tf2_ros::StaticTransformBroadcaster> staticTfBroadcaster_;
+        bool published_ = false;
+    };
 
     //////////////////////////////////////////////////////////////////////////
     class ServerOdometryWorker: public ServerWorkerBase
@@ -80,7 +101,6 @@ namespace slamware_ros_sdk {
     {
     public:
         typedef ServerWorkerBase          super_t;
-        static constexpr int MIN_VALID_MAP_DIMENSION = 10;
 
     public:
         ServerExploreMapUpdateWorker(SlamwareRosSdkServer* pRosSdkServer
@@ -210,6 +230,8 @@ namespace slamware_ros_sdk {
     private:
         rclcpp::Publisher<slamware_ros_sdk::msg::SystemStatus>::SharedPtr pubSystemStatus_;
         rclcpp::Publisher<slamware_ros_sdk::msg::RelocalizationStatus>::SharedPtr pubRelocalizaitonStatus_;
+        rclcpp::Publisher<slamware_ros_sdk::msg::ForcePoseStatus>::SharedPtr pubForcePoseStatus_;
+        rclcpp::Publisher<slamware_ros_sdk::msg::FreezeLocalizationStatus>::SharedPtr pubFreezeLocalizationStatus_;
         std::optional<slamtec_aurora_sdk_device_status_t> lastDeviceStatus_;
         std::optional<slamtec_aurora_sdk_relocalization_status_type_t> lastRelocalizationStatus_;
     };   
@@ -242,6 +264,9 @@ namespace slamware_ros_sdk {
 
         rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr pubStereoKeyPoints_;
         uint64_t lastTimestamp_;
+        uint64_t lastPreviewTimestamp_{0};
+
+        void publishCameraPreview_();
     };
 
     //////////////////////////////////////////////////////////////////////////

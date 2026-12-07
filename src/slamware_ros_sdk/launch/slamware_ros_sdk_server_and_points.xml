@@ -1,0 +1,19 @@
+<launch>
+  <arg name="ip_address" default="192.168.11.1" />
+  <arg name="map_file_path" default="$(find-pkg-share slamware_ros_sdk)/data/auroramap.stcm" />
+  <arg name="points_file_path" default="$(find-pkg-share slamware_ros_sdk)/data/points.txt" />
+
+  <group>
+    <include file="$(find-pkg-share slamware_ros_sdk)/launch/slamware_ros_sdk_server_node.xml">
+      <arg name="ip_address" value="$(var ip_address)" />
+      <arg name="map_file_path" value="$(var map_file_path)" />
+    </include>
+  </group>
+
+  <group>
+    <include file="$(find-pkg-share slamware_ros_sdk)/launch/slamware_ros_sdk_point_manager.xml">
+      <arg name="server_node_name" value="slamware_ros_sdk_server_node" />
+      <arg name="points_file_path" value="$(var points_file_path)" />
+    </include>
+  </group>
+</launch>

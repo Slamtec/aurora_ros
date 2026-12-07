@@ -43,7 +43,6 @@ find_package(OpenCV REQUIRED)
 find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 find_package(rclcpp REQUIRED)
-find_package(rclpy REQUIRED)
 
 find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
@@ -57,25 +56,21 @@ find_package(tf2_geometry_msgs REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(Threads) 
 
+file(GLOB ROSIDL_MSG_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} msg/*.msg)
+file(GLOB ROSIDL_SRV_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} srv/*.srv)
+list(SORT ROSIDL_MSG_FILES)
+list(SORT ROSIDL_SRV_FILES)
+
 rosidl_generate_interfaces(${PROJECT_NAME}
- msg/SyncMapRequest.msg
- msg/ClearMapRequest.msg
- msg/SetMapUpdateRequest.msg
- msg/SetMapLocalizationRequest.msg
- msg/RelocalizationStatus.msg
- msg/RelocalizationCancelRequest.msg
- msg/SystemStatus.msg
- srv/SyncGetStcm.srv
- srv/SyncSetStcm.srv
- srv/RelocalizationRequest.srv
- DEPENDENCIES nav_msgs sensor_msgs std_msgs
+ ${ROSIDL_MSG_FILES}
+ ${ROSIDL_SRV_FILES}
+ DEPENDENCIES geometry_msgs nav_msgs sensor_msgs std_msgs
 )
 
 ament_export_include_directories(include)
-ament_export_libraries(${PROJECT_NAME})
+ament_export_libraries(${PROJECT_NAME}_client)
 ament_export_dependencies(nav_msgs)
 ament_export_dependencies(rclcpp)
-ament_export_dependencies(rclpy)
 ament_export_dependencies(sensor_msgs)
 ament_export_dependencies(std_msgs)
 ament_export_dependencies(std_srvs)
@@ -84,7 +79,7 @@ ament_export_dependencies(tf2_ros)
 ament_export_dependencies(geometry_msgs)
 ament_export_dependencies(tf2_msgs)
 ament_export_dependencies(tf2_geometry_msgs)
-ament_export_dependencies(message_runtime)
+ament_export_dependencies(cv_bridge)
 ament_export_dependencies(rosidl_default_runtime)
 
 include_directories(include)
@@ -94,6 +89,11 @@ include_directories($ENV{AMENT_PREFIX_PATH}/include)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/build/slamware_ros_sdk/rosidl_generator_cpp)
 include_directories(${OpenCV_INCLUDE_DIRS}
 )
+
+add_library(${PROJECT_NAME}_client
+  src/client/slamware_ros_sdk_client.cpp
+)
+ament_target_dependencies(${PROJECT_NAME}_client rclcpp geometry_msgs)
 
 add_executable(slamware_ros_sdk_server_node
   src/server/server_params.cpp
@@ -107,12 +107,27 @@ add_executable(slamware_ros_sdk_server_node
 
 ament_target_dependencies(slamware_ros_sdk_server_node rclcpp std_msgs std_srvs tf2_ros tf2_geometry_msgs cv_bridge sensor_msgs OpenCV)
 
+add_executable(slamware_ros_sdk_point_manager_node
+  src/point_manager_node.cpp
+)
+
+ament_target_dependencies(slamware_ros_sdk_point_manager_node rclcpp geometry_msgs)
+
 if(COMMAND rosidl_get_typesupport_target)
   rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} rosidl_typesupport_cpp)
+  target_link_libraries(slamware_ros_sdk_client ${cpp_typesupport_target})
   target_link_libraries(slamware_ros_sdk_server_node ${cpp_typesupport_target})
+  target_link_libraries(slamware_ros_sdk_point_manager_node ${cpp_typesupport_target})
 else()
+  rosidl_target_interfaces(slamware_ros_sdk_client ${PROJECT_NAME} "rosidl_typesupport_cpp")
   rosidl_target_interfaces(slamware_ros_sdk_server_node ${PROJECT_NAME} "rosidl_typesupport_cpp")
+  rosidl_target_interfaces(slamware_ros_sdk_point_manager_node ${PROJECT_NAME} "rosidl_typesupport_cpp")
 endif()
+
+target_link_libraries(slamware_ros_sdk_point_manager_node
+  ${PROJECT_NAME}_client
+  pthread
+)
 
 target_include_directories(slamware_ros_sdk_server_node
   PRIVATE ${SLTC_SDK_INC_DIR}
@@ -139,7 +154,7 @@ if(BUILD_TESTING)
   ament_lint_auto_find_test_dependencies()
 endif()
 
-install(TARGETS ${PROJECT_NAME}_server_node 
+install(TARGETS ${PROJECT_NAME}_client ${PROJECT_NAME}_server_node ${PROJECT_NAME}_point_manager_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -150,21 +165,21 @@ install(DIRECTORY include/${PROJECT_NAME}/
 )
 ament_export_include_directories(include/${PROJECT_NAME})
 
-install(FILES
-  launch/slamware_ros_sdk_server_node.xml
-  launch/view_slamware_ros_sdk_server_node.xml
-  DESTINATION share/${PROJECT_NAME}/launch
+install(DIRECTORY
+  data
+  DESTINATION share/${PROJECT_NAME}
 )
 
-install(DIRECTORY 
-  rviz
-	DESTINATION share/${PROJECT_NAME}
-)
-
-# Install launch files.
 install(DIRECTORY
   launch
-  DESTINATION share/${PROJECT_NAME}/
+  DESTINATION share/${PROJECT_NAME}
+  FILES_MATCHING PATTERN "*.xml"
+)
+
+install(DIRECTORY
+  rviz
+  DESTINATION share/${PROJECT_NAME}
+  FILES_MATCHING PATTERN "*.rviz"
 )
 
 ament_package()
