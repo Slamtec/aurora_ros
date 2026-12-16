@@ -93,7 +93,7 @@ include_directories(${OpenCV_INCLUDE_DIRS}
 add_library(${PROJECT_NAME}_client
   src/client/slamware_ros_sdk_client.cpp
 )
-ament_target_dependencies(${PROJECT_NAME}_client rclcpp geometry_msgs)
+ament_target_dependencies(${PROJECT_NAME}_client rclcpp geometry_msgs tf2_ros)
 
 add_executable(slamware_ros_sdk_server_node
   src/server/server_params.cpp
